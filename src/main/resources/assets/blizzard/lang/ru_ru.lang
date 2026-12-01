@@ -1,0 +1,6 @@
+item.blizzard.thermo_tea_pack.0.name=Термочайный пакет I
+item.blizzard.thermo_tea_pack.1.name=Термочайный пакет II
+item.blizzard.thermo_tea_pack.2.name=Термочайный пакет III
+item.blizzard.thermo_tea_pack.3.name=Термочайный пакет IV
+item.blizzard.thermo_tea_pack.4.name=Термочайный пакет V
+tooltip.blizzard.thermo_protection=Защита от холода: %s

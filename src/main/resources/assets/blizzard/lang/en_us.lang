@@ -1,0 +1,6 @@
+item.blizzard.thermo_tea_pack.0.name=Thermo Tea Pack I
+item.blizzard.thermo_tea_pack.1.name=Thermo Tea Pack II
+item.blizzard.thermo_tea_pack.2.name=Thermo Tea Pack III
+item.blizzard.thermo_tea_pack.3.name=Thermo Tea Pack IV
+item.blizzard.thermo_tea_pack.4.name=Thermo Tea Pack V
+tooltip.blizzard.thermo_protection=Cold protection: %s
