@@ -1,17 +1,25 @@
 package com.blizzard.weather;
 
 import com.blizzard.client.BlizzardShader;
+import com.blizzard.command.CommandWeatherExtended;
 import com.blizzard.config.ConfigHandler;
 import com.blizzard.network.client.PacketBlizzard;
 import com.blizzard.raycast.BlizzardExposure;
+import net.minecraft.command.CommandException;
+import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.storage.WorldInfo;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.WeakHashMap;
@@ -23,7 +31,8 @@ import java.util.WeakHashMap;
  * - тик метели (tickWeather) — плавное нарастание/затухание силы;
  * - запуск метели (startBlizzard);
  * - авто-старт при естественной смене ванильной погоды;
- * - восстановление состояния из NBT при загрузке мира (restoreIfNeeded).
+ * - восстановление состояния из NBT при загрузке мира (restoreIfNeeded);
+ * - перехват ванильной /weather (handleWeatherCommand / weatherUsage / weatherTabCompletions).
  *
  * Object-перегрузки методов нужны потому, что BlizzardHooks ремапится в prod (Notch),
  * а CoreMod — нет. Дескрипторы вида (Ljava/lang/Object;...)V не ремапятся и линкуются всегда.
@@ -571,6 +580,76 @@ public class BlizzardHooks {
                 ? world
                 : (world.getMinecraftServer() != null ? world.getMinecraftServer().getWorld(0) : null);
         return overworld != null && BlizzardReflection.isBlizzard(overworld);
+    }
+
+    // ==================== Команда /weather (ASM-хуки CommandWeather) ====================
+
+    /** Подкоманды расширенной /weather — для usage и Tab-автодополнения. */
+    private static final List<String> WEATHER_STATES =
+            Arrays.asList("clear", "rain", "thunder", "blizzard", "status");
+
+    /**
+     * ASM-хук в начале ванильной CommandWeather.execute().
+     *
+     * На гибридных ядрах (CatServer, Mohist) ванильная /weather вызывается напрямую,
+     * минуя команду, зарегистрированную из FMLServerStartingEvent, поэтому
+     * перехватываем её внутри самого ванильного класса и делегируем в
+     * CommandWeatherExtended.
+     *
+     * @param serverObj MinecraftServer;
+     * @param senderObj ICommandSender (игрок, консоль, командный блок);
+     * @param argsObj   String[] — аргументы команды;
+     * @return true — команда обработана (ванильное тело execute не выполнять);
+     *         false — пусть ваниль обработает команду по-своему (не наши типы аргументов
+     *                 либо непредвиденная ошибка мода).
+     * @throws CommandException синтаксические ошибки CommandWeatherExtended
+     *                          (пробрасываем как есть — их покажет диспетчер).
+     */
+    public static boolean handleWeatherCommand(Object serverObj, Object senderObj, Object argsObj)
+            throws CommandException {
+        try {
+            if (!(serverObj instanceof MinecraftServer)
+                    || !(senderObj instanceof ICommandSender)
+                    || !(argsObj instanceof String[])) {
+                return false;
+            }
+            String[] args = (String[]) argsObj;
+            // Делегируем всё, включая пустые args: CommandWeatherExtended сам бросит
+            // WrongUsageException с нашей строкой использования (getUsage).
+            new CommandWeatherExtended().execute((MinecraftServer) serverObj, (ICommandSender) senderObj, args);
+            return true;
+        } catch (CommandException e) {
+            throw e;
+        } catch (Throwable t) {
+            // Любая ошибка мода не должна ломать ванильную команду.
+            t.printStackTrace();
+            return false;
+        }
+    }
+
+    /**
+     * ASM-хук в CommandWeather.getUsage(): строка использования расширенной /weather.
+     *
+     * @return строка-подсказка для /weather без аргументов.
+     */
+    public static String weatherUsage() {
+        return "/weather <clear|rain|thunder|blizzard|status> [duration]";
+    }
+
+    /**
+     * ASM-хук в CommandWeather.getTabCompletions(): подсказки подкоманд.
+     *
+     * @param args аргументы команды;
+     * @return отфильтрованный по префиксу список подкоманд (только для первого аргумента).
+     */
+    public static List<String> weatherTabCompletions(String[] args) {
+        if (args == null || args.length != 1) return Collections.emptyList();
+        String prefix = args[0] == null ? "" : args[0].toLowerCase(Locale.ROOT);
+        List<String> result = new ArrayList<>();
+        for (String state : WEATHER_STATES) {
+            if (state.startsWith(prefix)) result.add(state);
+        }
+        return result;
     }
 
 

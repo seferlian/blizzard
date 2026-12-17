@@ -21,6 +21,10 @@ import static org.objectweb.asm.Opcodes.*;
  *     от источников света (block light). Порог сравнения «свет > 11»
  *     заменяется на недостижимое значение, поэтому ветка таяния не
  *     выполняется никогда (структура метода не меняется).
+ *  5. Патчит CommandWeather (ванильная /weather): перехватывает execute в
+ *     BlizzardHooks.handleWeatherCommand, подменяет getUsage и getTabCompletions.
+ *     Нужно для гибридных ядер (CatServer/Mohist), где ванильная команда
+ *     вызывается в обход Forge-регистрации.
  *
  * Важно: в prod (реобфусцированном) BlizzardHooks ремапится, а этот CoreMod — нет.
  * Поэтому дескрипторы хуков используют Object-версии (Ljava/lang/Object;...)V,
@@ -47,6 +51,22 @@ public class BlizzardClassTransformer implements IClassTransformer {
     private static final String CLS_BLOCK_SNOW_NAME = "net.minecraft.block.BlockSnow";
     private static final String CLS_BLOCK_ICE_NAME  = "net.minecraft.block.BlockIce";
 
+    // ============ Команда /weather: перехват ванильной CommandWeather ============
+    private static final String CLS_COMMAND_WEATHER_NAME = "net.minecraft.command.CommandWeather";
+
+    /**
+     * Дескрипторы методов CommandWeather. Матчим по дескриптору, а не по имени:
+     * в dev (MCP) метод называется execute/getUsage/getTabCompletions,
+     * в prod (SRG) — func_71515_b / func_71518_a / func_184883_a,
+     * а имена классов net.minecraft.* не ремапятся никогда.
+     */
+    private static final String DESC_CMD_WEATHER_EXECUTE =
+            "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;[Ljava/lang/String;)V";
+    private static final String DESC_CMD_WEATHER_USAGE =
+            "(Lnet/minecraft/command/ICommandSender;)Ljava/lang/String;";
+    private static final String DESC_CMD_WEATHER_TAB =
+            "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;[Ljava/lang/String;Lnet/minecraft/util/math/BlockPos;)Ljava/util/List;";
+
     /** Ванильный порог block-light, при превышении которого снег/лёд тают. */
     private static final int MELT_LIGHT_THRESHOLD = 11;
 
@@ -63,10 +83,18 @@ public class BlizzardClassTransformer implements IClassTransformer {
     private static final String DESC_HOOK_WORLD_Z = "(Ljava/lang/Object;)Z";
     private static final String DESC_HOOK_TWO_V   = "(Ljava/lang/Object;Ljava/lang/Object;)V";
 
+    // ============ Хуки команды /weather (только Java-типы, не ремапятся) ============
+    private static final String HOOK_WEATHER_EXECUTE_NAME = "handleWeatherCommand";
+    private static final String DESC_HOOK_WEATHER_EXECUTE = "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z";
+    private static final String HOOK_WEATHER_USAGE_NAME   = "weatherUsage";
+    private static final String DESC_HOOK_WEATHER_USAGE   = "()Ljava/lang/String;";
+    private static final String HOOK_WEATHER_TAB_NAME     = "weatherTabCompletions";
+    private static final String DESC_HOOK_WEATHER_TAB     = "([Ljava/lang/String;)Ljava/util/List;";
+
     /**
      * Точка входа трансформера. Forge вызывает его для каждого класса.
      * Патчим только WorldInfo, World, WorldServer, WorldClient,
-     * BlockSnow, BlockIce (+ GuiIngameForge и Iris FinalPassRenderer).
+     * BlockSnow, BlockIce, CommandWeather (+ GuiIngameForge и Iris FinalPassRenderer).
      *
      * @param name            имя класса в текущем окружении (Notch или MCP);
      * @param transformedName имя класса после ремапа (MCP);
@@ -121,6 +149,15 @@ public class BlizzardClassTransformer implements IClassTransformer {
                 return result;
             }
 
+            // Ванильная /weather на гибридных ядрах (CatServer/Mohist) вызывается
+            // в обход Forge-регистрации, поэтому перехватываем её прямо в классе команды.
+            if (transformedName.equals(CLS_COMMAND_WEATHER_NAME)) {
+                if (DEBUG) System.out.println("[Blizzard ASM] >>> Patching CommandWeather START");
+                byte[] result = patchCommandWeather(basicClass);
+                if (DEBUG) System.out.println("[Blizzard ASM] >>> Patching CommandWeather DONE");
+                return result;
+            }
+
 
             if (transformedName.equals("net.minecraftforge.client.GuiIngameForge")) {
                 return patchGuiIngameForge(basicClass);
@@ -141,6 +178,106 @@ public class BlizzardClassTransformer implements IClassTransformer {
 
 
 
+
+    // =====================================================================
+    // CommandWeather (ванильная /weather)
+    // =====================================================================
+
+    /**
+     * Патч ванильной net.minecraft.command.CommandWeather.
+     *
+     * Зачем: на гибридных ядрах (CatServer, Mohist и т.п.) команды игрока идут через
+     * Bukkit-CommandMap, и ванильная /weather вызывается напрямую — команда,
+     * зарегистрированная из FMLServerStartingEvent с тем же именем, не вызывается.
+     * Патч сидит в самом классе, поэтому срабатывает при любом способе вызова.
+     *
+     * Что делаем:
+     *  - execute: в начало — вызов BlizzardHooks.handleWeatherCommand; если он вернул
+     *    true, команда считается обработанной (RETURN), иначе работает ваниль;
+     *  - getUsage: возвращаем нашу строку использования вместо ключа commands.weather.usage;
+     *  - getTabCompletions: возвращаем подсказки clear/rain/thunder/blizzard/status.
+     *
+     * На чистом Forge ванильный класс в диспетчере заменён CommandWeatherExtended,
+     * поэтому здесь патч просто страхует от прямых вызовов.
+     *
+     * @param basicClass байткод CommandWeather;
+     * @return пропатченный байткод.
+     */
+    private byte[] patchCommandWeather(byte[] basicClass) {
+        ClassNode cn = new ClassNode();
+        new ClassReader(basicClass).accept(cn, 0);
+
+        for (MethodNode m : cn.methods) {
+            // execute(MinecraftServer, ICommandSender, String[]) — хук-перехват.
+            // Локальные переменные: 0 = this, 1 = server, 2 = sender, 3 = args.
+            if (m.desc.equals(DESC_CMD_WEATHER_EXECUTE)) {
+                LabelNode vanilla = new LabelNode();
+                InsnList insns = new InsnList();
+                insns.add(new VarInsnNode(ALOAD, 1));
+                insns.add(new VarInsnNode(ALOAD, 2));
+                insns.add(new VarInsnNode(ALOAD, 3));
+                insns.add(new MethodInsnNode(INVOKESTATIC,
+                        "com/blizzard/weather/BlizzardHooks",
+                        HOOK_WEATHER_EXECUTE_NAME,
+                        DESC_HOOK_WEATHER_EXECUTE, false));
+                insns.add(new JumpInsnNode(IFEQ, vanilla));
+                insns.add(new InsnNode(RETURN));
+                insns.add(vanilla);
+                // Новая точка ветвления: локальные переменные не менялись, стек пуст —
+                // это ровно то же состояние, что на входе в метод, т.е. кадр F_SAME.
+                insns.add(new FrameNode(F_SAME, 0, null, 0, null));
+                m.instructions.insert(insns);
+                continue;
+            }
+
+            // getUsage(ICommandSender) -> наша строка использования.
+            if (m.desc.equals(DESC_CMD_WEATHER_USAGE)) {
+                InsnList insns = new InsnList();
+                insns.add(new MethodInsnNode(INVOKESTATIC,
+                        "com/blizzard/weather/BlizzardHooks",
+                        HOOK_WEATHER_USAGE_NAME,
+                        DESC_HOOK_WEATHER_USAGE, false));
+                insns.add(new InsnNode(ARETURN));
+                replaceMethodBody(m, insns);
+                continue;
+            }
+
+            // getTabCompletions(MinecraftServer, ICommandSender, String[], BlockPos) -> наши подсказки.
+            // Если ванильный класс этот метод не переопределяет — просто пропускаем
+            // (на Forge подсказки даёт CommandWeatherExtended).
+            if (m.desc.equals(DESC_CMD_WEATHER_TAB)) {
+                InsnList insns = new InsnList();
+                insns.add(new VarInsnNode(ALOAD, 3)); // args
+                insns.add(new MethodInsnNode(INVOKESTATIC,
+                        "com/blizzard/weather/BlizzardHooks",
+                        HOOK_WEATHER_TAB_NAME,
+                        DESC_HOOK_WEATHER_TAB, false));
+                insns.add(new InsnNode(ARETURN));
+                replaceMethodBody(m, insns);
+            }
+        }
+
+        // COMPUTE_MAXS достаточно: новые кадры (F_SAME выше) расставлены явно,
+        // а COMPUTE_FRAMES в prod может дёрнуть getCommonSuperClass / Class.forName
+        // на ещё не загруженных Notch-классах (см. patchBlockMeltFromLight).
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cn.accept(cw);
+        return cw.toByteArray();
+    }
+
+    /**
+     * Полностью заменяет тело метода на переданные инструкции.
+     * Нужно, чтобы не оставалось недостижимого кода после безусловного return
+     * (иначе COMPUTE_FRAMES может споткнуться о мёртвые участки).
+     */
+    private void replaceMethodBody(MethodNode m, InsnList body) {
+        m.instructions.clear();
+        m.tryCatchBlocks.clear();
+        if (m.localVariables != null) m.localVariables.clear();
+        m.visibleLocalVariableAnnotations = null;
+        m.invisibleLocalVariableAnnotations = null;
+        m.instructions.add(body);
+    }
 
     private byte[] patchIrisFinalPass(byte[] basicClass) {
         ClassNode cn = new ClassNode();

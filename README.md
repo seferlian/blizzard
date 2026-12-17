@@ -68,7 +68,7 @@ File: `config/blizzard.cfg`. Categories (names are bilingual, comments are in Ru
 
 ### How it works
 
-A CoreMod (`com.blizzard.asm`, `IFMLLoadingPlugin`) transforms four vanilla classes at load time: `WorldInfo` gets the blizzard flag, remaining time and strength (written to NBT together with the world), `World`/`WorldServer`/`WorldClient` expose them through methods. Player cold is a Forge capability, exposure comes from a sky railcast, and the visual state travels over the mod's own packets, so a dedicated server stays authoritative.
+A CoreMod (`com.blizzard.asm`, `IFMLLoadingPlugin`) transforms four vanilla classes at load time: `WorldInfo` gets the blizzard flag, remaining time and strength (written to NBT together with the world), `World`/`WorldServer`/`WorldClient` expose them through methods. Player cold is a Forge capability, exposure comes from a sky railcast, and the visual state travels over the mod's own packets, so a dedicated server stays authoritative. The same transformer patches vanilla `CommandWeather`, so `/weather` (including the mod's `blizzard` and `status` sub-commands) also works on hybrid cores like CatServer/Mohist, where player commands bypass Forge command registration.
 
 ### Installation
 
@@ -148,7 +148,7 @@ Source-available under **PolyForm Shield 1.0.0** — free to use, study, modify 
 
 ### Как это устроено
 
-CoreMod (`com.blizzard.asm`, `IFMLLoadingPlugin`) трансформирует четыре ванильных класса при загрузке: в `WorldInfo` появляются флаг метели, остаток времени и сила (пишутся в NBT вместе с миром), `World`/`WorldServer`/`WorldClient` отдают их через методы. Холод игрока — Forge-capability, открытость считается рейкастом до неба, а визуальное состояние ходит собственными пакетами мода, так что выделенный сервер остаётся главным.
+CoreMod (`com.blizzard.asm`, `IFMLLoadingPlugin`) трансформирует четыре ванильных класса при загрузке: в `WorldInfo` появляются флаг метели, остаток времени и сила (пишутся в NBT вместе с миром), `World`/`WorldServer`/`WorldClient` отдают их через методы. Холод игрока — Forge-capability, открытость считается рейкастом до неба, а визуальное состояние ходит собственными пакетами мода, так что выделенный сервер остаётся главным. Тот же трансформер патчит ванильный `CommandWeather`, поэтому `/weather` (включая подкоманды мода `blizzard` и `status`) работает и на гибридных ядрах вроде CatServer/Mohist, где команды игрока идут в обход Forge-регистрации.
 
 ### Установка
 
