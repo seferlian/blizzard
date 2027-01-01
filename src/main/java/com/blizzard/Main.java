@@ -8,6 +8,8 @@ import com.blizzard.client.BlizzardShader;
 import com.blizzard.client.BlizzardSoundHandler;
 import com.blizzard.command.CommandBlizzard;
 import com.blizzard.command.CommandWeatherExtended;
+import com.blizzard.compat.BlizzardDiagnostics;
+import com.blizzard.compat.BukkitWeatherBridge;
 import com.blizzard.network.IBlizzardClientHandler;
 import com.blizzard.registry.BlizzardCapabilities;
 import com.blizzard.registry.BlizzardItems;
@@ -24,6 +26,7 @@ import net.minecraftforge.fml.common.Mod.EventHandler;
 import net.minecraftforge.fml.common.SidedProxy;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
+import net.minecraftforge.fml.common.event.FMLServerStartedEvent;
 import net.minecraftforge.fml.common.event.FMLServerStartingEvent;
 import net.minecraftforge.fml.common.registry.ForgeRegistries;
 import net.minecraftforge.fml.common.registry.GameRegistry;
@@ -96,5 +99,18 @@ public class Main {
     public void serverStarting(FMLServerStartingEvent event) {
         event.registerServerCommand(new CommandWeatherExtended());
         event.registerServerCommand(new CommandBlizzard());
+
+        // Гибридные ядра (CatServer/Mohist): /weather в них идёт через легаси-карту
+        // Bukkit, где под этим именем уже лежит ванильная команда. Перевешиваем её на нашу.
+        BukkitWeatherBridge.install();
+    }
+
+    @EventHandler
+    public void serverStarted(FMLServerStartedEvent event) {
+        // Повторная попытка (если на момент serverStarting карта команд ещё не была готова).
+        BukkitWeatherBridge.install();
+
+        // Отчёт в лог: какие ASM-патчи CoreMod'а реально применились.
+        BlizzardDiagnostics.logStartupReport();
     }
 }

@@ -22,9 +22,10 @@ import static org.objectweb.asm.Opcodes.*;
  *     заменяется на недостижимое значение, поэтому ветка таяния не
  *     выполняется никогда (структура метода не меняется).
  *  5. Патчит CommandWeather (ванильная /weather): перехватывает execute в
- *     BlizzardHooks.handleWeatherCommand, подменяет getUsage и getTabCompletions.
- *     Нужно для гибридных ядер (CatServer/Mohist), где ванильная команда
- *     вызывается в обход Forge-регистрации.
+ *     BlizzardHooks.handleWeatherCommand, подменяет getUsage и добавляет
+ *     getTabCompletions (в ванильном классе его нет). Нужно для гибридных
+ *     ядер (CatServer/Mohist), где ванильная команда вызывается в обход
+ *     Forge-регистрации.
  *
  * Важно: в prod (реобфусцированном) BlizzardHooks ремапится, а этот CoreMod — нет.
  * Поэтому дескрипторы хуков используют Object-версии (Ljava/lang/Object;...)V,
@@ -34,6 +35,9 @@ public class BlizzardClassTransformer implements IClassTransformer {
 
     /** Отладка: выводить имена классов и найденные методы/поля в лог. */
     private static final boolean DEBUG = false;
+
+    /** Флаг: результат патча CommandWeather уже выведен в лог (пишем один раз). */
+    private static boolean WEATHER_PATCH_LOGGED = false;
 
     // ============ MCP-имена (для сравнения с transformedName) ============
     private static final String CLS_WORLD_NAME        = "net.minecraft.world.World";
@@ -207,6 +211,10 @@ public class BlizzardClassTransformer implements IClassTransformer {
         ClassNode cn = new ClassNode();
         new ClassReader(basicClass).accept(cn, 0);
 
+        boolean executePatched = false;
+        boolean usagePatched = false;
+        boolean tabPatched = false;
+
         for (MethodNode m : cn.methods) {
             // execute(MinecraftServer, ICommandSender, String[]) — хук-перехват.
             // Локальные переменные: 0 = this, 1 = server, 2 = sender, 3 = args.
@@ -227,6 +235,7 @@ public class BlizzardClassTransformer implements IClassTransformer {
                 // это ровно то же состояние, что на входе в метод, т.е. кадр F_SAME.
                 insns.add(new FrameNode(F_SAME, 0, null, 0, null));
                 m.instructions.insert(insns);
+                executePatched = true;
                 continue;
             }
 
@@ -239,12 +248,13 @@ public class BlizzardClassTransformer implements IClassTransformer {
                         DESC_HOOK_WEATHER_USAGE, false));
                 insns.add(new InsnNode(ARETURN));
                 replaceMethodBody(m, insns);
+                usagePatched = true;
                 continue;
             }
 
             // getTabCompletions(MinecraftServer, ICommandSender, String[], BlockPos) -> наши подсказки.
-            // Если ванильный класс этот метод не переопределяет — просто пропускаем
-            // (на Forge подсказки даёт CommandWeatherExtended).
+            // Ванильный CommandWeather этот метод не переопределяет, поэтому обычно
+            // он добавляется ниже.
             if (m.desc.equals(DESC_CMD_WEATHER_TAB)) {
                 InsnList insns = new InsnList();
                 insns.add(new VarInsnNode(ALOAD, 3)); // args
@@ -254,6 +264,45 @@ public class BlizzardClassTransformer implements IClassTransformer {
                         DESC_HOOK_WEATHER_TAB, false));
                 insns.add(new InsnNode(ARETURN));
                 replaceMethodBody(m, insns);
+                tabPatched = true;
+            }
+        }
+
+        // Ванильный CommandWeather не переопределяет getTabCompletions, поэтому
+        // на гибридных ядрах (где /weather зовёт ванильный класс) Tab-подсказок нет.
+        // Добавляем метод-переопределение, делегирующее в BlizzardHooks.weatherTabCompletions.
+        // Имя зависит от рантайма: в dev это MCP-имя, в prod — SRG (func_184883_a).
+        if (!tabPatched) {
+            String tabName = usesSrgNames(cn) ? "func_184883_a" : "getTabCompletions";
+            if (!hasMethod(cn, tabName, DESC_CMD_WEATHER_TAB)) {
+                MethodNode tab = new MethodNode(ACC_PUBLIC, tabName, DESC_CMD_WEATHER_TAB, null, null);
+                // Локальные: 0 = this, 1 = server, 2 = sender, 3 = args, 4 = targetPos.
+                tab.instructions.add(new VarInsnNode(ALOAD, 3));
+                tab.instructions.add(new MethodInsnNode(INVOKESTATIC,
+                        "com/blizzard/weather/BlizzardHooks",
+                        HOOK_WEATHER_TAB_NAME,
+                        DESC_HOOK_WEATHER_TAB, false));
+                tab.instructions.add(new InsnNode(ARETURN));
+                tab.maxStack = 1;
+                tab.maxLocals = 5;
+                cn.methods.add(tab);
+                tabPatched = true;
+            }
+        }
+
+        // Один раз сообщаем в лог результат патча: без этого на гибридных ядрах
+        // невозможно понять, применился хук к /weather или нет.
+        if (!WEATHER_PATCH_LOGGED) {
+            WEATHER_PATCH_LOGGED = true;
+            if (executePatched) {
+                System.out.println("[Blizzard ASM] CommandWeather patched: execute=" + executePatched
+                        + " usage=" + usagePatched + " tab=" + tabPatched);
+            } else {
+                System.err.println("[Blizzard ASM] WARN: CommandWeather.execute not found —"
+                        + " /weather hook NOT applied. Class methods:");
+                for (MethodNode m : cn.methods) {
+                    System.err.println("  " + m.name + m.desc);
+                }
             }
         }
 
@@ -263,6 +312,17 @@ public class BlizzardClassTransformer implements IClassTransformer {
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         cn.accept(cw);
         return cw.toByteArray();
+    }
+
+    /**
+     * @return true, если класс уже в SRG-именах (prod-рантайм Forge/CatServer),
+     *         false — MCP-имена (dev-окружение).
+     */
+    private boolean usesSrgNames(ClassNode cn) {
+        for (MethodNode m : cn.methods) {
+            if (m.name.startsWith("func_")) return true;
+        }
+        return false;
     }
 
     /**

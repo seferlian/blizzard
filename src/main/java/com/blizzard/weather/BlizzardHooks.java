@@ -1,5 +1,6 @@
 package com.blizzard.weather;
 
+import com.blizzard.Main;
 import com.blizzard.client.BlizzardShader;
 import com.blizzard.command.CommandWeatherExtended;
 import com.blizzard.config.ConfigHandler;
@@ -309,7 +310,7 @@ public class BlizzardHooks {
                         BlizzardReflection.setBlizzardStrengthInfo(infoEnd, 0.0F);
                     }
 
-                    for (WorldServer ws : world.getMinecraftServer().worlds) {
+                    for (WorldServer ws : net.minecraftforge.common.DimensionManager.getWorlds()) {
                         for (EntityPlayer p : ws.playerEntities) {
                             if (p instanceof EntityPlayerMP) {
                                 BlizzardManager.NETWORK.sendTo(
@@ -439,7 +440,7 @@ public class BlizzardHooks {
         if (world.getMinecraftServer() != null) {
             float strength = BlizzardReflection.getBlizzardStrength(world);
 
-            for (WorldServer ws : world.getMinecraftServer().worlds) {
+            for (WorldServer ws : net.minecraftforge.common.DimensionManager.getWorlds()) {
                 if (!isDimensionAffected(ws.provider.getDimension())) continue;
 
                 long now = ws.getTotalWorldTime();
@@ -542,7 +543,7 @@ public class BlizzardHooks {
             // Рассылка пакетов — для всех измерений с эффектами
             if (infoBlizzard && (infoTime > 0 || infoStrength > 0.01F)) {
                 if (world.getMinecraftServer() != null) {
-                    for (WorldServer ws : world.getMinecraftServer().worlds) {
+                    for (WorldServer ws : net.minecraftforge.common.DimensionManager.getWorlds()) {
                         if (!isDimensionAffected(ws.provider.getDimension())) continue;
 
                         long now = ws.getTotalWorldTime();
@@ -588,6 +589,9 @@ public class BlizzardHooks {
     private static final List<String> WEATHER_STATES =
             Arrays.asList("clear", "rain", "thunder", "blizzard", "status");
 
+    /** Флаг: факт срабатывания ASM-хука уже залогирован (пишем один раз). */
+    private static volatile boolean COMMAND_HOOK_LOGGED = false;
+
     /**
      * ASM-хук в начале ванильной CommandWeather.execute().
      *
@@ -613,6 +617,11 @@ public class BlizzardHooks {
                     || !(argsObj instanceof String[])) {
                 return false;
             }
+            if (!COMMAND_HOOK_LOGGED) {
+                COMMAND_HOOK_LOGGED = true;
+                Main.LOGGER.info("[Blizzard] Vanilla CommandWeather hook is active:"
+                        + " /weather is handled by CommandWeatherExtended.");
+            }
             String[] args = (String[]) argsObj;
             // Делегируем всё, включая пустые args: CommandWeatherExtended сам бросит
             // WrongUsageException с нашей строкой использования (getUsage).
@@ -621,8 +630,13 @@ public class BlizzardHooks {
         } catch (CommandException e) {
             throw e;
         } catch (Throwable t) {
-            // Любая ошибка мода не должна ломать ванильную команду.
-            t.printStackTrace();
+            // Любая ошибка мода не должна ломать ванильную команду, но должна быть видна:
+            // иначе откат к ванили выглядит как «команда не работает» без объяснений.
+            Main.LOGGER.error("[Blizzard] /weather hook failed — falling back to vanilla CommandWeather", t);
+            if (senderObj instanceof ICommandSender) {
+                ((ICommandSender) senderObj).sendMessage(
+                        new net.minecraft.util.text.TextComponentString("§c[Blizzard] /weather error: " + t));
+            }
             return false;
         }
     }
